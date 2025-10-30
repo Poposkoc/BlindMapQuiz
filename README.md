@@ -14,6 +14,7 @@ Blind Map Quiz is a simple, educational web application that tests your geograph
 - **🏙️ Major World Cities** - Find the most populous and famous cities globally (Medium)
 - **🇪🇺 European Cities** - Test your knowledge of European cities (Easy)
 - **🌏 Asian Cities** - Locate major cities across Asia (Hard)
+- **🌊 European Lakes** - Pinpoint iconic European lakes and lakeland regions (Medium, 17 rounds)
 - **🇺🇸 United States Cities** - Find major US cities from coast to coast (Easy)
 
 ## Features
@@ -97,6 +98,8 @@ poposkoc_BlindMapQuiz/
 │   ├── european-cities.js
 │   ├── asian-cities.js
 │   └── us-cities.js
+├── scripts/             # Utility scripts (e.g., geocoding helpers)
+│   └── geocode.py
 ├── map.md               # Original project documentation
 └── README.md            # This file
 ```
@@ -146,6 +149,22 @@ const QUIZ_DATA = {
 ```
 
 Then add a link to the quiz on the landing page (index.html).
+
+### Utility Script: Coordinate Lookup
+
+Use `scripts/geocode.py` to collect latitude/longitude pairs for new quiz locations while respecting the Nominatim usage policy:
+
+```bash
+python3 scripts/geocode.py "Lake Ladoga" "Lake Onega" "Lake Balaton"
+
+# Or read names from a file / pipe
+cat lakes.txt | python3 scripts/geocode.py --delay 1.5 --json
+```
+
+Options:
+- `--delay` (seconds) throttles requests; keep it ≥ 1.0 when querying Nominatim.
+- `--countrycodes` restricts searches to ISO country codes (e.g., `cz,de,at`).
+- `--json` outputs newline-delimited JSON that you can paste directly into quiz files.
 
 ## Future Enhancements
 
