@@ -2,7 +2,7 @@
 
 An interactive web-based geography quiz that challenges users to locate cities on a blank world map.
 
-**🌐 Play Online:** [https://pospon.github.io/poposkoc_BlindMapQuiz/](https://pospon.github.io/poposkoc_BlindMapQuiz/)
+**🌐 Play Online:** [https://poposkoc.github.io/BlindMapQuiz/](https://poposkoc.github.io/BlindMapQuiz/)
 
 ## Overview
 
