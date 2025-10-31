@@ -190,6 +190,7 @@
     let markers = [];
     let lines = [];
     let gameLocations = [];
+    let baselineView = null;
 
     // ========== CLICK HANDLER ==========
     map.on('click', function(e) {
@@ -258,8 +259,7 @@
       markers = [];
       lines = [];
 
-      // Reset map view
-      map.setView([20, 0], 2);
+      applyMapView(baselineView);
 
       // Update UI
       document.getElementById('info').innerHTML = `Guess the location: <strong>${currentLocation.name}</strong>`;
@@ -310,9 +310,37 @@
     function initializeGame() {
       // Shuffle and select locations for this game
       gameLocations = shuffleArray([...locations]).slice(0, TOTAL_ROUNDS);
+      baselineView = calculateBaselineView(gameLocations);
+      applyMapView(baselineView);
       startNewRound();
+    }
+
+    function calculateBaselineView(locationList) {
+      if (!locationList.length) return null;
+
+      const rawBounds = L.latLngBounds(locationList.map(loc => [loc.lat, loc.lng]));
+      if (!rawBounds.isValid()) return null;
+
+      if (rawBounds.getNorthEast().equals(rawBounds.getSouthWest())) {
+        const center = rawBounds.getCenter();
+        return { type: 'center', center: [center.lat, center.lng], zoom: 6 };
+      }
+
+      return { type: 'bounds', bounds: rawBounds.pad(0.2) };
+    }
+
+    function applyMapView(view) {
+      if (!view) return;
+
+      if (view.type === 'center') {
+        map.setView(view.center, view.zoom);
+        return;
+      }
+
+      if (view.type === 'bounds') {
+        map.fitBounds(view.bounds);
+      }
     }
   </script>
 </body>
 </html>
-
