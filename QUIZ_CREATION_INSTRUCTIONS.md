@@ -19,12 +19,18 @@ Tyto pokyny si vždy přečti před začátkem práce na novém kvízu. Cílem j
    - Vytvoř nový soubor `quizzes/<id-kvizu>.js` podle existujících šablon.
    - Vyplň pole `locations` pouze údaji získanými skriptem, formátuj na dvě desetinná místa, pokud to dává smysl.
    - Nastav `totalRounds`, `difficulty`, `title` a `description`.
+   - **Tvar lokality:** Každá položka může mít pole `shape`, které popisuje oblast (polyline/polygon/rectangle/circle). Pokud `shape` nevyplníš, hra automaticky vytvoří kruh kolem `lat/lng` s defaultním poloměrem (lze upravit přes `shapeRadiusKm`). Preferuj skutečné tvary všude, kde to dává smysl (řeky, pohoří, jezera), aby „Areas“ mód fungoval přesněji.
+     - `shape.type: "polyline"` – vhodné pro řeky; použij pole souřadnic `latlngs` a případně `hitToleranceKm`.
+     - `shape.type: "polygon"` nebo `"rectangle"` – pro plochy jako jezera, ostrovy, státy.
+     - `shape.type: "circle"` – pro města či body; nastav `center` a `radiusKm`.
+     - Pro vizuální ladění můžeš určit `color`, `weight`, `fillOpacity` atd. (viz existující kvízy).
 
 5. **Aktualizuj přistávací stránku**
    - Přidej příslušnou kartu/odkaz v `index.html`, aby se nový kvíz zobrazil v nabídce.
 
 6. **Otestuj kvíz**
-   - Otevři `index.html` v prohlížeči, spusti nový kvíz a zkontroluj, že všechny lokace se zobrazují a body se počítají správně.
+   - Otevři `index.html` v prohlížeči, spusť nový kvíz a ověř správnost bodování.
+   - Přepínej mezi režimy „Areas“ a „Points“ (přepínač v pravém horním rohu) a zkontroluj, že se tvary zobrazují i hodnotí očekávaným způsobem.
    - Pokud upravíš mapové styly nebo logiku, otestuj i na mobilním zobrazení.
 
 Dodržení těchto kroků zajistí konzistentní kvalitu kvízů a správné geodata ve hře.
