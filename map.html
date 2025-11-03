@@ -33,6 +33,24 @@
       font-family: sans-serif;
       text-align: right;
     }
+    .mode-toggle {
+      margin-top: 6px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+    .mode-toggle label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .mode-toggle input {
+      accent-color: #2196F3;
+    }
     .next-btn {
       position: absolute;
       bottom: 20px;
@@ -128,6 +146,12 @@
   <div class="stats-box" id="stats">
     <div>Round: <strong id="round">1</strong> / <strong id="total-rounds">10</strong></div>
     <div>Score: <strong id="score">0</strong></div>
+    <div class="mode-toggle">
+      <label>
+        <input type="checkbox" id="shape-mode-toggle" checked />
+        <span id="shape-mode-label">Mode: Areas</span>
+      </label>
+    </div>
   </div>
   <button class="next-btn" id="next-btn">Next Round</button>
   <div class="game-over" id="game-over">
@@ -191,47 +215,72 @@
     let lines = [];
     let gameLocations = [];
     let baselineView = null;
+    let activeShapeLayer = null;
+    const shapeModeToggle = document.getElementById('shape-mode-toggle');
+    const shapeModeLabel = document.getElementById('shape-mode-label');
+    let shapeModeEnabled = shapeModeToggle ? shapeModeToggle.checked : true;
+
+    const DEFAULT_POLYLINE_HIT_TOLERANCE_KM = 25;
+    const DEFAULT_POINT_HIT_TOLERANCE_KM = 10;
+    const DEFAULT_AUTO_SHAPE_RADIUS_KM = 30;
+    const MIN_AUTO_SHAPE_RADIUS_KM = 8;
+    const DEFAULT_SMOOTHING_SUBDIVISIONS = 6;
+    const DEFAULT_MAX_SEGMENT_KM = 40;
+    const EARTH_RADIUS_KM = 6371;
 
     // ========== CLICK HANDLER ==========
     map.on('click', function(e) {
       if (hasGuessed || !currentLocation) return;
 
-      const userLat = e.latlng.lat;
-      const userLng = e.latlng.lng;
+      const guessLatLng = { lat: e.latlng.lat, lng: e.latlng.lng };
+      const useShapeMode = shapeModeEnabled;
+      const { distanceKm, isShapeHit, usedShape, shape: usedShapeObject } = calculateGuessOutcome(guessLatLng, currentLocation, useShapeMode);
+      totalDistance += distanceKm;
 
-      const distance = getDistanceFromLatLonInKm(userLat, userLng, currentLocation.lat, currentLocation.lng);
-      totalDistance += distance;
+      let targetPoint = { lat: currentLocation.lat, lng: currentLocation.lng };
+      let showCorrectMarker = true;
+      if (usedShape) {
+        const candidatePoint = getNearestPointOnShape(guessLatLng, currentLocation, usedShapeObject);
+        if (candidatePoint) {
+          targetPoint = candidatePoint;
+        }
+        showCorrectMarker = false;
+      }
 
       // Calculate score based on distance (max 1000 points per round)
       // Perfect guess (0 km) = 1000 points, decreases as distance increases
-      const roundScore = Math.max(0, Math.floor(1000 - (distance / 20)));
+      const roundScore = Math.max(0, Math.floor(1000 - (distanceKm / 20)));
       score += roundScore;
 
       // Add user marker
-      const userMarker = L.marker([userLat, userLng], { title: "Your Guess" }).addTo(map);
+      const userMarker = L.marker([guessLatLng.lat, guessLatLng.lng], { title: "Your Guess" }).addTo(map);
       markers.push(userMarker);
 
       // Add correct marker
-      const correctMarker = L.marker([currentLocation.lat, currentLocation.lng], {
-        title: "Correct Location",
-        icon: L.icon({
-          iconUrl: 'https://cdn-icons-png.flaticon.com/512/684/684908.png',
-          iconSize: [30, 30],
-          iconAnchor: [15, 30]
-        })
-      }).addTo(map);
-      markers.push(correctMarker);
+      if (showCorrectMarker) {
+        const correctMarker = L.marker([currentLocation.lat, currentLocation.lng], {
+          title: "Correct Location",
+          icon: L.icon({
+            iconUrl: 'https://cdn-icons-png.flaticon.com/512/684/684908.png',
+            iconSize: [30, 30],
+            iconAnchor: [15, 30]
+          })
+        }).addTo(map);
+        markers.push(correctMarker);
+      }
 
       // Draw line between guess and correct
-      const line = L.polyline([
-        [userLat, userLng],
-        [currentLocation.lat, currentLocation.lng]
-      ], { color: 'red' }).addTo(map);
-      lines.push(line);
+      if (!usedShape || !isShapeHit) {
+        const line = L.polyline([
+          [guessLatLng.lat, guessLatLng.lng],
+          [targetPoint.lat, targetPoint.lng]
+        ], { color: 'red', dashArray: '4 6', weight: 2 }).addTo(map);
+        lines.push(line);
+      }
 
       // Feedback
       const infoBox = document.getElementById('info');
-      infoBox.innerHTML = `You guessed ${distance.toFixed(1)} km away. +${roundScore} points!`;
+      infoBox.innerHTML = `You guessed ${distanceKm.toFixed(1)} km away. +${roundScore} points!`;
 
       // Update score display
       document.getElementById('score').textContent = score;
@@ -239,12 +288,19 @@
       // Show next button
       document.getElementById('next-btn').style.display = 'block';
 
+      if (usedShape) {
+        showShapeHighlight(currentLocation, usedShapeObject);
+      } else {
+        clearActiveShape();
+      }
+
       hasGuessed = true;
     });
 
     // ========== ROUND MANAGEMENT ==========
     function startNewRound() {
       if (currentRound >= TOTAL_ROUNDS) {
+        clearActiveShape();
         endGame();
         return;
       }
@@ -258,6 +314,8 @@
       lines.forEach(line => map.removeLayer(line));
       markers = [];
       lines = [];
+
+      clearActiveShape();
 
       applyMapView(baselineView);
 
@@ -303,8 +361,502 @@
       return deg * (Math.PI / 180);
     }
 
+    function calculateGuessOutcome(latlng, location, useShapeMode) {
+      if (!location || !latlng) {
+        return { distanceKm: Infinity, isShapeHit: false, usedShape: false, shape: null };
+      }
+
+      const shape = useShapeMode ? getEffectiveShape(location) : null;
+
+      if (!shape) {
+        const distanceKm = getDistanceFromLatLonInKm(latlng.lat, latlng.lng, location.lat, location.lng);
+        return { distanceKm, isShapeHit: false, usedShape: false, shape: null };
+      }
+
+      switch (shape.type) {
+        case 'polygon':
+          return { ...evaluatePolygonGuess(latlng, shape), usedShape: true, shape };
+        case 'polyline':
+          return { ...evaluatePolylineGuess(latlng, shape), usedShape: true, shape };
+        case 'circle':
+          return { ...evaluateCircleGuess(latlng, shape, location), usedShape: true, shape };
+        case 'rectangle':
+          return { ...evaluateRectangleGuess(latlng, shape), usedShape: true, shape };
+        default:
+          const fallbackDistance = getDistanceFromLatLonInKm(latlng.lat, latlng.lng, location.lat, location.lng);
+          return { distanceKm: fallbackDistance, isShapeHit: false, usedShape: false, shape: null };
+      }
+    }
+
+    function evaluatePolygonGuess(latlng, shape) {
+      const rings = preparePolygonLatLngs(shape);
+      if (!rings.length) {
+        return { distanceKm: Infinity, isShapeHit: false };
+      }
+
+      let isInside = false;
+      let minDistance = Infinity;
+
+      rings.forEach((ring, index) => {
+        if (!Array.isArray(ring) || ring.length < 2) return;
+
+        if (index === 0 && pointInRing(latlng, ring)) {
+          isInside = true;
+        } else if (index > 0 && pointInRing(latlng, ring)) {
+          isInside = false;
+        }
+
+        for (let i = 0; i < ring.length - 1; i++) {
+          const segmentDistance = distancePointToSegmentKm(latlng, ring[i], ring[i + 1]);
+          if (segmentDistance < minDistance) {
+            minDistance = segmentDistance;
+          }
+        }
+
+        const closingSegment = distancePointToSegmentKm(latlng, ring[ring.length - 1], ring[0]);
+        if (closingSegment < minDistance) {
+          minDistance = closingSegment;
+        }
+      });
+
+      if (isInside) {
+        return { distanceKm: 0, isShapeHit: true };
+      }
+
+      return { distanceKm: minDistance, isShapeHit: false };
+    }
+
+    function evaluatePolylineGuess(latlng, shape) {
+      const lines = preparePolylineLatLngs(shape);
+      if (!lines.length) {
+        return { distanceKm: Infinity, isShapeHit: false };
+      }
+
+      let minDistance = Infinity;
+
+      lines.forEach(line => {
+        if (!Array.isArray(line) || line.length < 2) return;
+        for (let i = 0; i < line.length - 1; i++) {
+          const segmentDistance = distancePointToSegmentKm(latlng, line[i], line[i + 1]);
+          if (segmentDistance < minDistance) {
+            minDistance = segmentDistance;
+          }
+        }
+      });
+
+      const hitTolerance = typeof shape.hitToleranceKm === 'number' ? shape.hitToleranceKm : DEFAULT_POLYLINE_HIT_TOLERANCE_KM;
+      const isShapeHit = minDistance <= hitTolerance;
+      return { distanceKm: isShapeHit ? 0 : minDistance, isShapeHit };
+    }
+
+    function evaluateCircleGuess(latlng, shape, location) {
+      const center = toLatLngObject(shape.center) || { lat: location.lat, lng: location.lng };
+      const radiusKm = resolveCircleRadiusKm(shape);
+      const distanceToCenter = getDistanceFromLatLonInKm(latlng.lat, latlng.lng, center.lat, center.lng);
+      const isShapeHit = distanceToCenter <= radiusKm;
+      const distanceKm = isShapeHit ? 0 : Math.max(0, distanceToCenter - radiusKm);
+      return { distanceKm, isShapeHit };
+    }
+
+    function evaluateRectangleGuess(latlng, shape) {
+      const bounds = shape.bounds;
+      if (!Array.isArray(bounds) || bounds.length !== 2) {
+        return { distanceKm: Infinity, isShapeHit: false };
+      }
+
+      const rectangle = getPreparedRectanglePolygon(shape);
+      if (!rectangle) {
+        return { distanceKm: Infinity, isShapeHit: false };
+      }
+
+      const ringArray = rectangle.map(pt => [pt.lat, pt.lng]);
+      return evaluatePolygonGuess(latlng, { type: 'polygon', latlngs: ringArray });
+    }
+
+    function resolveCircleRadiusKm(shape) {
+      if (typeof shape.radiusKm === 'number') return shape.radiusKm;
+      if (typeof shape.radius === 'number') return shape.radius / 1000;
+      return DEFAULT_POINT_HIT_TOLERANCE_KM;
+    }
+
+    function normalizePolygonLatLngs(latlngs) {
+      if (!Array.isArray(latlngs)) return [];
+
+      if (Array.isArray(latlngs[0]) && typeof latlngs[0][0] === 'number') {
+        return [latlngs.map(toLatLngObject).filter(Boolean)];
+      }
+
+      if (Array.isArray(latlngs[0]) && Array.isArray(latlngs[0][0])) {
+        return latlngs.map(ring => ring.map(toLatLngObject).filter(Boolean));
+      }
+
+      return [];
+    }
+
+    function normalizePolylineLatLngs(latlngs) {
+      if (!Array.isArray(latlngs)) return [];
+
+      if (Array.isArray(latlngs[0]) && typeof latlngs[0][0] === 'number') {
+        return [latlngs.map(toLatLngObject).filter(Boolean)];
+      }
+
+      if (Array.isArray(latlngs[0]) && Array.isArray(latlngs[0][0])) {
+        return latlngs.map(line => line.map(toLatLngObject).filter(Boolean));
+      }
+
+      return [];
+    }
+
+    function preparePolylineLatLngs(shape) {
+      if (!shape || !shape.latlngs) return [];
+      if (!shape._preparedPolyline) {
+        const smoothing = shape.smoothSegments ?? DEFAULT_SMOOTHING_SUBDIVISIONS;
+        const maxSegmentKm = shape.maxSegmentKm ?? DEFAULT_MAX_SEGMENT_KM;
+        const normalized = normalizePolylineLatLngs(shape.latlngs);
+        const smoothed = normalized.map(line => smoothLatLngs(line, smoothing));
+        shape._preparedPolyline = densifyLatLngCollection(smoothed, maxSegmentKm);
+      }
+      return shape._preparedPolyline;
+    }
+
+    function preparePolygonLatLngs(shape) {
+      if (!shape || !shape.latlngs) return [];
+      if (!shape._preparedPolygon) {
+        const maxSegmentKm = shape.maxSegmentKm ?? DEFAULT_MAX_SEGMENT_KM;
+        const normalized = normalizePolygonLatLngs(shape.latlngs);
+        shape._preparedPolygon = densifyLatLngCollection(normalized, maxSegmentKm);
+      }
+      return shape._preparedPolygon;
+    }
+
+    function getPreparedRectanglePolygon(shape) {
+      if (!shape || !Array.isArray(shape.bounds)) return null;
+      if (!shape._preparedRectangle) {
+        const [[south, west], [north, east]] = shape.bounds;
+        const rectangle = [
+          [south, west],
+          [south, east],
+          [north, east],
+          [north, west],
+          [south, west]
+        ];
+        shape._preparedRectangle = densifyLatLngCollection([
+          rectangle.map(toLatLngObject).filter(Boolean)
+        ], shape.maxSegmentKm ?? DEFAULT_MAX_SEGMENT_KM);
+      }
+      return shape._preparedRectangle?.[0];
+    }
+
+    function densifyLatLngCollection(collection, maxSegmentKm) {
+      return collection.map(line => densifyLatLngs(line, maxSegmentKm));
+    }
+
+    function densifyLatLngs(line, maxSegmentKm) {
+      if (!Array.isArray(line) || line.length < 2) return line || [];
+      const result = [];
+      for (let i = 0; i < line.length - 1; i++) {
+        const start = line[i];
+        const end = line[i + 1];
+        if (!start || !end) continue;
+        if (!result.length) result.push(start);
+
+        const distance = getDistanceFromLatLonInKm(start.lat, start.lng, end.lat, end.lng);
+        const segments = Math.max(1, Math.ceil(distance / (maxSegmentKm || DEFAULT_MAX_SEGMENT_KM)));
+        for (let s = 1; s < segments; s++) {
+          const t = s / segments;
+          result.push({
+            lat: start.lat + (end.lat - start.lat) * t,
+            lng: start.lng + (end.lng - start.lng) * t
+          });
+        }
+        result.push(end);
+      }
+      return result;
+    }
+
+    function smoothLatLngs(line, subdivisions) {
+      if (!Array.isArray(line) || line.length < 3 || subdivisions < 2) return line || [];
+      const result = [];
+      for (let i = 0; i < line.length - 1; i++) {
+        const p0 = line[i - 1] || line[i];
+        const p1 = line[i];
+        const p2 = line[i + 1];
+        const p3 = line[i + 2] || p2;
+        result.push(p1);
+        for (let step = 1; step < subdivisions; step++) {
+          const t = step / subdivisions;
+          const point = catmullRomLatLng(p0, p1, p2, p3, t);
+          if (point) result.push(point);
+        }
+      }
+      result.push(line[line.length - 1]);
+      return result.filter(Boolean);
+    }
+
+    function catmullRomLatLng(p0, p1, p2, p3, t) {
+      if (!p0 || !p1 || !p2 || !p3) return null;
+      return {
+        lat: catmullRom(p0.lat, p1.lat, p2.lat, p3.lat, t),
+        lng: catmullRom(p0.lng, p1.lng, p2.lng, p3.lng, t)
+      };
+    }
+
+    function catmullRom(p0, p1, p2, p3, t) {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      return 0.5 * (
+        (2 * p1) +
+        (-p0 + p2) * t +
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+        (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+      );
+    }
+
+    function toLatLngObject(value) {
+      if (!value) return null;
+      if (Array.isArray(value) && value.length >= 2) {
+        const lat = Number(value[0]);
+        const lng = Number(value[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        return { lat, lng };
+      }
+      if (typeof value === 'object' && value !== null && typeof value.lat !== 'undefined') {
+        const lat = Number(value.lat);
+        const rawLng = value.lng ?? value.lon ?? value.long;
+        const lng = Number(rawLng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        return { lat, lng };
+      }
+      return null;
+    }
+
+    function pointInRing(point, ring) {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const pi = toLatLngObject(ring[i]);
+        const pj = toLatLngObject(ring[j]);
+        if (!pi || !pj) continue;
+
+        const latDiff = pj.lat - pi.lat;
+        if (Math.abs(latDiff) < 1e-9) continue;
+
+        const intersect = ((pi.lat > point.lat) !== (pj.lat > point.lat)) &&
+          (point.lng < ((pj.lng - pi.lng) * (point.lat - pi.lat)) / latDiff + pi.lng);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    function distancePointToSegmentKm(point, start, end) {
+      const a = toLatLngObject(start);
+      const b = toLatLngObject(end);
+      if (!a || !b) return Infinity;
+
+      const referenceLat = deg2rad((a.lat + b.lat) / 2);
+      const cosLat = Math.cos(referenceLat);
+
+      const project = (latlng) => {
+        const latRad = deg2rad(latlng.lat);
+        const lngRad = deg2rad(latlng.lng);
+        return {
+          x: EARTH_RADIUS_KM * lngRad * cosLat,
+          y: EARTH_RADIUS_KM * latRad
+        };
+      };
+
+      const p = project(point);
+      const pa = project(a);
+      const pb = project(b);
+
+      const dx = pb.x - pa.x;
+      const dy = pb.y - pa.y;
+      const lenSq = dx * dx + dy * dy;
+
+      if (lenSq === 0) {
+        const diffX = p.x - pa.x;
+        const diffY = p.y - pa.y;
+        return Math.sqrt(diffX * diffX + diffY * diffY);
+      }
+
+      let t = ((p.x - pa.x) * dx + (p.y - pa.y) * dy) / lenSq;
+      t = Math.max(0, Math.min(1, t));
+
+      const projX = pa.x + t * dx;
+      const projY = pa.y + t * dy;
+
+      const diffX = p.x - projX;
+      const diffY = p.y - projY;
+      return Math.sqrt(diffX * diffX + diffY * diffY);
+    }
+
+    function showShapeHighlight(location, providedShape) {
+      if (!shapeModeEnabled) return;
+      clearActiveShape();
+      const layer = createShapeLayer(location, providedShape);
+      if (!layer) return;
+      activeShapeLayer = layer;
+      activeShapeLayer.addTo(map);
+    }
+
+    function clearActiveShape() {
+      if (activeShapeLayer) {
+        map.removeLayer(activeShapeLayer);
+        activeShapeLayer = null;
+      }
+    }
+
+    function createShapeLayer(location, shapeOverride) {
+      if (!location) return null;
+      const shape = shapeOverride || getEffectiveShape(location);
+      if (!shape) return null;
+
+      const baseStyle = {
+        color: shape.color || '#ff7a18',
+        weight: shape.weight ?? (shape.type === 'polyline' ? 3 : 2),
+        opacity: shape.opacity ?? 0.9,
+        fillColor: shape.fillColor || shape.color || '#ff7a18',
+        fillOpacity: shape.fillOpacity ?? (shape.type === 'polygon' ? 0.35 : 0),
+        dashArray: shape.dashArray || null,
+        lineCap: 'round',
+        lineJoin: 'round'
+      };
+
+      switch (shape.type) {
+        case 'polygon': {
+          const rings = preparePolygonLatLngs(shape).map(line => line.map(pt => [pt.lat, pt.lng]));
+          return L.polygon(rings, baseStyle);
+        }
+        case 'polyline': {
+          const lines = preparePolylineLatLngs(shape).map(line => line.map(pt => [pt.lat, pt.lng]));
+          return L.polyline(lines.length === 1 ? lines[0] : lines, baseStyle);
+        }
+        case 'circle': {
+          const center = toLatLngObject(shape.center) || { lat: location.lat, lng: location.lng };
+          const radiusMeters = resolveCircleRadiusKm(shape) * 1000;
+          return L.circle(center, { ...baseStyle, radius: radiusMeters });
+        }
+        case 'rectangle': {
+          const rectangle = getPreparedRectanglePolygon(shape);
+          if (!rectangle) return null;
+          const coords = rectangle.map(pt => [pt.lat, pt.lng]);
+          return L.polygon(coords, { ...baseStyle, fillOpacity: shape.fillOpacity ?? 0.15 });
+        }
+        default:
+          return null;
+      }
+    }
+
+    function updateShapeModeLabel() {
+      if (!shapeModeLabel) return;
+      shapeModeLabel.textContent = shapeModeEnabled ? 'Mode: Areas' : 'Mode: Points';
+    }
+
+    function getEffectiveShape(location) {
+      if (!location) return null;
+      if (location.shape) return location.shape;
+      if (location._autoShape) return location._autoShape;
+
+      const radiusSource = location.shapeRadiusKm ?? location.hitToleranceKm ?? DEFAULT_AUTO_SHAPE_RADIUS_KM;
+      const radiusKm = Math.max(radiusSource, MIN_AUTO_SHAPE_RADIUS_KM);
+
+      location._autoShape = {
+        type: 'circle',
+        center: { lat: location.lat, lng: location.lng },
+        radiusKm,
+        color: '#1d7cd3',
+        weight: 2,
+        fillOpacity: 0.15
+      };
+
+      return location._autoShape;
+    }
+
+    function getNearestPointOnShape(latlng, location, shapeOverride) {
+      if (!location) return null;
+      const shape = shapeOverride || getEffectiveShape(location);
+      if (!shape) return null;
+
+      switch (shape.type) {
+        case 'polyline':
+          return findNearestPointInCollections(latlng, preparePolylineLatLngs(shape));
+        case 'polygon':
+          return findNearestPointInCollections(latlng, preparePolygonLatLngs(shape));
+        case 'rectangle': {
+          const rect = getPreparedRectanglePolygon(shape);
+          return rect ? findNearestPointInCollections(latlng, [rect]) : null;
+        }
+        case 'circle': {
+          const center = toLatLngObject(shape.center) || { lat: location.lat, lng: location.lng };
+          const radiusKm = resolveCircleRadiusKm(shape);
+          return nearestPointOnCircle(latlng, center, radiusKm);
+        }
+        default:
+          return null;
+      }
+    }
+
+    function findNearestPointInCollections(latlng, collections) {
+      if (!Array.isArray(collections)) return null;
+      let bestPoint = null;
+      let minDistance = Infinity;
+      collections.forEach(collection => {
+        if (!Array.isArray(collection) || collection.length < 2) return;
+        for (let i = 0; i < collection.length - 1; i++) {
+          const point = nearestPointOnSegment(latlng, collection[i], collection[i + 1]);
+          if (!point) continue;
+          const distance = getDistanceFromLatLonInKm(latlng.lat, latlng.lng, point.lat, point.lng);
+          if (distance < minDistance) {
+            minDistance = distance;
+            bestPoint = point;
+          }
+        }
+      });
+      return bestPoint;
+    }
+
+    function nearestPointOnSegment(point, start, end) {
+      const a = toLatLngObject(start);
+      const b = toLatLngObject(end);
+      if (!a || !b) return null;
+
+      const dx = b.lng - a.lng;
+      const dy = b.lat - a.lat;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) return { lat: a.lat, lng: a.lng };
+
+      let t = ((point.lng - a.lng) * dx + (point.lat - a.lat) * dy) / lenSq;
+      t = Math.max(0, Math.min(1, t));
+
+      return {
+        lat: a.lat + dy * t,
+        lng: a.lng + dx * t
+      };
+    }
+
+    function nearestPointOnCircle(point, center, radiusKm) {
+      if (!center) return null;
+      const distanceKm = getDistanceFromLatLonInKm(point.lat, point.lng, center.lat, center.lng);
+      if (!radiusKm || distanceKm === 0) return center;
+      const scale = radiusKm / distanceKm;
+      return {
+        lat: center.lat + (point.lat - center.lat) * scale,
+        lng: center.lng + (point.lng - center.lng) * scale
+      };
+    }
+
     // ========== EVENT LISTENERS ==========
     document.getElementById('next-btn').addEventListener('click', startNewRound);
+
+    if (shapeModeToggle) {
+      shapeModeToggle.addEventListener('change', () => {
+        shapeModeEnabled = shapeModeToggle.checked;
+        updateShapeModeLabel();
+        if (!shapeModeEnabled) {
+          clearActiveShape();
+        }
+      });
+      updateShapeModeLabel();
+    }
 
     // ========== INITIALIZE GAME ==========
     function initializeGame() {
